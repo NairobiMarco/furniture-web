@@ -1,3 +1,5 @@
+export type FurnitureDomain = 'home' | 'office';
+
 export type FurnitureModelType =
   | 'sofa'
   | 'lounge_chair'
@@ -7,10 +9,45 @@ export type FurnitureModelType =
   | 'credenza'
   | 'wardrobe'
   | 'office_desk'
+  | 'executive_chair'
+  | 'conference_table'
+  | 'reception_desk'
   | 'bookshelf'
   | 'accent_lamp';
 
-export type RoomSlug = 'living-room' | 'bedroom' | 'dining-room' | 'office';
+export type RoomSlug = 'living-room' | 'bedroom' | 'dining-room' | 'storage' | 'decor' | 'office';
+export type WorkspaceSlug =
+  | 'executive-office'
+  | 'workstations'
+  | 'conference-room'
+  | 'office-seating'
+  | 'office-storage';
+
+export type ViewingMode = 'images' | '360' | '3d';
+
+export interface ProductMedia360 {
+  frames: string[];
+  totalFrames: number;
+  initialFrame?: number;
+  dragSensitivity?: number;
+}
+
+export interface ProductMedia3D {
+  url?: string;
+  format: 'glb' | 'gltf' | 'procedural';
+  autoRotate?: boolean;
+  initialCameraPosition?: [number, number, number];
+  enablePan?: boolean;
+  scale?: number;
+  viewerBackground?: 'ivory' | 'sand' | 'charcoal';
+}
+
+export interface ProductMedia {
+  gallery: ProductImage[];
+  sequence360?: ProductMedia360;
+  model3D?: ProductMedia3D;
+  availableModes: ViewingMode[];
+}
 
 export interface ProductColorOption {
   id: string;
@@ -67,12 +104,14 @@ export interface Product {
   slug: string;
   sku: string;
   name: string;
+  domain: FurnitureDomain;
   shortDescription: string;
   description: string;
   categorySlug: string;
   categoryName: string;
   collection: string;
   room: RoomSlug;
+  workspace?: WorkspaceSlug;
   price: number;
   originalPrice: number;
   taxPercent: number;
@@ -85,11 +124,14 @@ export interface Product {
   modelType: FurnitureModelType;
   has3DModel: boolean;
   images: ProductImage[];
+  media?: ProductMedia;
   colors: ProductColorOption[];
   materials: ProductMaterialOption[];
   sizes: ProductSizeOption[];
   dimensions: ProductDimensions;
   specifications: Record<string, string>;
+  craftsmanship?: string;
+  warranty?: string;
   careInstructions: string[];
   reviews: ProductReview[];
   frequentlyBoughtWith: string[];
@@ -103,11 +145,24 @@ export interface Product {
 export interface Category {
   slug: string;
   name: string;
+  domain: FurnitureDomain;
+  groupLabel: string;
   description: string;
   heroImage: string;
   objectPosition?: string;
   itemCount: number;
   room?: RoomSlug;
+  workspace?: WorkspaceSlug;
+}
+
+export interface Collection {
+  slug: string;
+  name: string;
+  domain: FurnitureDomain | 'both';
+  tagline: string;
+  description: string;
+  image: string;
+  itemCount: number;
 }
 
 export interface Customer {

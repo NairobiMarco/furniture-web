@@ -8,10 +8,11 @@ import {
   ReturnRequest,
   SupportRequest,
 } from '@/src/types';
-import { CATEGORIES, PRODUCTS } from '@/src/data/catalog';
+import { CATEGORIES, COLLECTIONS, PRODUCTS } from '@/src/data/catalog';
+import { Collection, FurnitureDomain, ProductMedia } from '@/src/types';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') || '';
-const HAS_REMOTE_API = Boolean(API_BASE_URL && !API_BASE_URL.includes('yourfurniture.com'));
+const HAS_REMOTE_API = Boolean(API_BASE_URL && !API_BASE_URL.includes('yourbrand.com') && !API_BASE_URL.includes('yourfurniture.com'));
 
 const AUTH_TOKEN_KEY = 'aaranya_auth_token';
 
@@ -65,22 +66,29 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
  * REST API contract aligned with the common Node.js + TypeScript + MongoDB backend.
  * When `VITE_API_BASE_URL` is configured to a live server, requests go directly to it.
  * Otherwise, storefront catalog reads and interactive flows resolve against the typed
- * client state contract without embedding any secrets or fake backend server.
+ * client preview contract without embedding any secrets or fake backend server.
  */
 export const api = {
   baseUrl: API_BASE_URL,
   isConfigured: HAS_REMOTE_API,
 
   // Catalog Endpoints
-  async getProducts(): Promise<Product[]> {
+  async getProducts(params?: { domain?: FurnitureDomain; category?: string }): Promise<Product[]> {
     if (HAS_REMOTE_API) {
       try {
-        return await apiRequest<Product[]>('/products');
+        const query = new URLSearchParams();
+        if (params?.domain) query.set('domain', params.domain);
+        if (params?.category) query.set('category', params.category);
+        return await apiRequest<Product[]>(`/products${query.toString() ? `?${query}` : ''}`);
       } catch {
-        return PRODUCTS;
+        // fallback cleanly to design preview data
       }
     }
-    return PRODUCTS;
+    return PRODUCTS.filter((p) => {
+      if (params?.domain && p.domain !== params.domain) return false;
+      if (params?.category && p.categorySlug !== params.category) return false;
+      return true;
+    });
   },
 
   async getProductBySlug(slug: string): Promise<Product | undefined> {
@@ -94,15 +102,37 @@ export const api = {
     return PRODUCTS.find((p) => p.slug === slug);
   },
 
-  async getCategories(): Promise<Category[]> {
+  async getProductMedia(slug: string): Promise<ProductMedia | undefined> {
     if (HAS_REMOTE_API) {
       try {
-        return await apiRequest<Category[]>('/categories');
+        return await apiRequest<ProductMedia>(`/products/${encodeURIComponent(slug)}/media`);
       } catch {
-        return CATEGORIES;
+        return PRODUCTS.find((p) => p.slug === slug)?.media;
       }
     }
-    return CATEGORIES;
+    return PRODUCTS.find((p) => p.slug === slug)?.media;
+  },
+
+  async getCategories(domain?: FurnitureDomain): Promise<Category[]> {
+    if (HAS_REMOTE_API) {
+      try {
+        return await apiRequest<Category[]>(`/categories${domain ? `?domain=${domain}` : ''}`);
+      } catch {
+        // fallback
+      }
+    }
+    return domain ? CATEGORIES.filter((c) => c.domain === domain) : CATEGORIES;
+  },
+
+  async getCollections(): Promise<Collection[]> {
+    if (HAS_REMOTE_API) {
+      try {
+        return await apiRequest<Collection[]>('/collections');
+      } catch {
+        return COLLECTIONS;
+      }
+    }
+    return COLLECTIONS;
   },
 
   // Meta WhatsApp Cloud API Mobile OTP Authentication

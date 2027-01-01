@@ -3,11 +3,14 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   ChevronDown,
   ChevronUp,
   Maximize2,
   Minimize2,
+  Pause,
+  Play,
   RotateCcw,
   ZoomIn,
   ZoomOut,
@@ -20,6 +23,8 @@ export type StudioEnvironmentId = 'ivory' | 'sand' | 'charcoal';
 
 interface Furniture3DViewerProps {
   modelType: FurnitureModelType;
+  modelUrl?: string;
+  modelFormat?: 'glb' | 'gltf' | 'procedural';
   productName: string;
   upholsteryHex?: string;
   woodHex?: string;
@@ -30,6 +35,12 @@ interface Furniture3DViewerProps {
   onSelectSwatch?: (swatchId: string) => void;
   activeSwatchId?: string;
   showDockByDefault?: boolean;
+  defaultEnvironment?: StudioEnvironmentId;
+  enablePan?: boolean;
+  autoRotate?: boolean;
+  scale?: number;
+  initialCameraPosition?: [number, number, number];
+  onLoadError?: () => void;
 }
 
 const ENVIRONMENTS: Record<
@@ -38,8 +49,8 @@ const ENVIRONMENTS: Record<
 > = {
   ivory: {
     label: 'Daylight',
-    bg: '#F4F0E9',
-    floor: '#EBE4D9',
+    bg: '#F7F4EF',
+    floor: '#EDE7DD',
     keyIntensity: 2.35,
     hemiIntensity: 1.05,
     rimColor: '#E5EEF8',
@@ -47,8 +58,8 @@ const ENVIRONMENTS: Record<
   },
   sand: {
     label: 'Atelier',
-    bg: '#E6DACA',
-    floor: '#DACBB0',
+    bg: '#EDE7DD',
+    floor: '#DFD6C7',
     keyIntensity: 2.2,
     hemiIntensity: 0.95,
     rimColor: '#FFF0D8',
@@ -56,16 +67,15 @@ const ENVIRONMENTS: Record<
   },
   charcoal: {
     label: 'Evening',
-    bg: '#1E1D1B',
-    floor: '#282623',
-    keyIntensity: 2.5,
-    hemiIntensity: 0.65,
-    rimColor: '#D6C4AF',
+    bg: '#242321',
+    floor: '#2E2C29',
+    keyIntensity: 2.55,
+    hemiIntensity: 0.68,
+    rimColor: '#B69A70',
     dark: true,
   },
 };
 
-// Reuse pure math objects outside animation frames
 const _targetCam = new THREE.Vector3();
 const _targetLook = new THREE.Vector3();
 
@@ -83,8 +93,36 @@ function detectSoftwareWebGL(): boolean {
   }
 }
 
+function disposeObject3D(root: THREE.Object3D) {
+  const seenGeos = new Set<THREE.BufferGeometry>();
+  const seenMats = new Set<THREE.Material>();
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry && !seenGeos.has(mesh.geometry)) {
+      seenGeos.add(mesh.geometry);
+      mesh.geometry.dispose();
+    }
+    if (mesh.material) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      mats.forEach((m) => {
+        if (!seenMats.has(m)) {
+          seenMats.add(m);
+          Object.values(m).forEach((val) => {
+            if (val && typeof val === 'object' && 'isTexture' in val && (val as THREE.Texture).isTexture) {
+              (val as THREE.Texture).dispose();
+            }
+          });
+          m.dispose();
+        }
+      });
+    }
+  });
+}
+
 export function Furniture3DViewer({
   modelType,
+  modelUrl,
+  modelFormat = 'procedural',
   productName,
   upholsteryHex = '#EDE7DC',
   woodHex = '#5A3E2B',
@@ -95,14 +133,22 @@ export function Furniture3DViewer({
   onSelectSwatch,
   activeSwatchId,
   showDockByDefault = true,
+  defaultEnvironment = 'ivory',
+  enablePan = true,
+  autoRotate: initialAutoRotate = false,
+  scale = 1,
+  initialCameraPosition,
+  onLoadError,
 }: Furniture3DViewerProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const mountRef = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(true);
-  const [webglError, setWebglError] = useState(false);
-  const [environment, setEnvironment] = useState<StudioEnvironmentId>('ivory');
+  const [loadProgress, setLoadProgress] = useState<number>(0);
+  const [loadError, setLoadError] = useState(false);
+  const [environment, setEnvironment] = useState<StudioEnvironmentId>(defaultEnvironment);
   const [dockOpen, setDockOpen] = useState(showDockByDefault);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isAutoRotating, setIsAutoRotating] = useState(initialAutoRotate);
   const [activeAngle, setActiveAngle] = useState<'hero' | 'front' | 'side' | 'top'>('hero');
 
   const controlsApiRef = useRef<{
@@ -110,14 +156,36 @@ export function Furniture3DViewer({
     zoomBy: (factor: number) => void;
     updateModel: (
       type: FurnitureModelType,
+      url: string | undefined,
+      fmt: 'glb' | 'gltf' | 'procedural',
       uHex: string,
       wHex: string,
-      mKind: Furniture3DViewerProps['materialKind']
+      mKind: Furniture3DViewerProps['materialKind'],
+      modelScale: number
     ) => void;
     updateEnvironment: (envId: StudioEnvironmentId) => void;
+    setAutoRotate: (enabled: boolean) => void;
+    setPanEnabled: (enabled: boolean) => void;
   } | null>(null);
 
-  const initialPropsRef = useRef({ modelType, upholsteryHex, woodHex, materialKind, environment });
+  const initialPropsRef = useRef({
+    modelType,
+    modelUrl,
+    modelFormat,
+    upholsteryHex,
+    woodHex,
+    materialKind,
+    environment,
+    enablePan,
+    autoRotate: initialAutoRotate,
+    scale,
+    initialCameraPosition,
+  });
+
+  const onLoadErrorRef = useRef(onLoadError);
+  useEffect(() => {
+    onLoadErrorRef.current = onLoadError;
+  }, [onLoadError]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -125,6 +193,7 @@ export function Furniture3DViewer({
 
     let renderer: THREE.WebGLRenderer;
     const isSoftwareGl = detectSoftwareWebGL();
+    let disposed = false;
 
     try {
       renderer = new THREE.WebGLRenderer({
@@ -132,8 +201,9 @@ export function Furniture3DViewer({
         powerPreference: 'high-performance',
       });
     } catch {
-      setWebglError(true);
+      setLoadError(true);
       setLoading(false);
+      onLoadErrorRef.current?.();
       return;
     }
 
@@ -153,28 +223,27 @@ export function Furniture3DViewer({
     const scene = new THREE.Scene();
     const initEnv = ENVIRONMENTS[initialPropsRef.current.environment];
     scene.background = new THREE.Color(initEnv.bg);
-    scene.fog = new THREE.Fog(initEnv.bg, 7.5, 18);
+    scene.fog = new THREE.Fog(initEnv.bg, 7.5, 20);
 
-    const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 45);
+    const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 48);
     camera.position.set(2.9, 1.5, 3.4);
 
-    // Mandatory studio environment map via RoomEnvironment
+    // Environment lighting via RoomEnvironment
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envRT.texture;
     pmremGenerator.dispose();
 
-    // Balanced warm/cool studio lighting rig
     const hemiLight = new THREE.HemisphereLight('#F7F9FC', '#B6A38C', initEnv.hemiIntensity);
     scene.add(hemiLight);
 
     const keyLight = new THREE.DirectionalLight('#FFF5E6', initEnv.keyIntensity);
-    keyLight.position.set(4.5, 6.2, 4.0);
+    keyLight.position.set(4.5, 6.4, 4.0);
     keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.set(1024, 1024);
     keyLight.shadow.camera.near = 1;
-    keyLight.shadow.camera.far = 16;
-    const d = 3.2;
+    keyLight.shadow.camera.far = 18;
+    const d = 3.8;
     keyLight.shadow.camera.left = -d;
     keyLight.shadow.camera.right = d;
     keyLight.shadow.camera.top = d;
@@ -190,17 +259,16 @@ export function Furniture3DViewer({
     const rectLights: THREE.RectAreaLight[] = [];
     if (!isSoftwareGl) {
       RectAreaLightUniformsLib.init();
-      const softbox = new THREE.RectAreaLight('#FFFBF2', 1.9, 3.8, 2.4);
-      softbox.position.set(0, 3.8, 2.8);
+      const softbox = new THREE.RectAreaLight('#FFFBF2', 1.85, 4.2, 2.6);
+      softbox.position.set(0, 4.0, 3.0);
       softbox.lookAt(0, 0.4, 0);
       scene.add(softbox);
       rectLights.push(softbox);
     }
 
-    // Studio seamless floor plane
-    const floorGeo = new THREE.CircleGeometry(14, 64);
+    const floorGeo = new THREE.CircleGeometry(15, 64);
     const floorMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#E8DED0'),
+      color: new THREE.Color(initEnv.floor),
       roughness: 0.92,
       metalness: 0.0,
     });
@@ -210,14 +278,13 @@ export function Furniture3DViewer({
     floorMesh.receiveShadow = true;
     scene.add(floorMesh);
 
-    // Contact shadow grounding plane
     const shadowTex = createContactShadowTexture();
     const shadowGeo = new THREE.PlaneGeometry(1, 1);
     const shadowMat = new THREE.MeshBasicMaterial({
       map: shadowTex,
       transparent: true,
       depthWrite: false,
-      opacity: 0.72,
+      opacity: initEnv.dark ? 0.9 : 0.72,
     });
     const shadowPlane = new THREE.Mesh(shadowGeo, shadowMat);
     shadowPlane.rotation.x = -Math.PI / 2;
@@ -227,18 +294,27 @@ export function Furniture3DViewer({
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.06;
-    controls.enablePan = false;
-    controls.minDistance = 0.95;
-    controls.maxDistance = 7.2;
+    controls.enablePan = initialPropsRef.current.enablePan;
+    controls.screenSpacePanning = false;
+    controls.autoRotate = initialPropsRef.current.autoRotate;
+    controls.autoRotateSpeed = 1.2;
+    controls.minDistance = 0.85;
+    controls.maxDistance = 8.5;
     controls.maxPolarAngle = Math.PI / 2 - 0.04;
     controls.minPolarAngle = 0.14;
 
     let currentBuilt: BuiltFurnitureModel | null = null;
+    let currentExternalGroup: THREE.Group | null = null;
+    let currentDefaultCam = new THREE.Vector3(2.9, 1.5, 3.4);
+    let currentTarget = new THREE.Vector3(0, 0.45, 0);
     let transitioning = false;
     let frameId = 0;
     let renderBusy = false;
     let renderDirty = false;
     let lastTime = performance.now();
+    let loadTicket = 0;
+
+    const gltfLoader = new GLTFLoader();
 
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -261,7 +337,7 @@ export function Furniture3DViewer({
     }
 
     function requestRender() {
-      if (renderBusy) {
+      if (disposed || renderBusy) {
         renderDirty = true;
         return;
       }
@@ -292,7 +368,7 @@ export function Furniture3DViewer({
 
         const done = () => {
           renderBusy = false;
-          if (renderDirty || transitioning) {
+          if (!disposed && (renderDirty || transitioning || controls.autoRotate)) {
             requestRender();
           }
         };
@@ -306,49 +382,177 @@ export function Furniture3DViewer({
     });
     controls.addEventListener('change', requestRender);
 
-    const mountModel = (
+    const clearCurrentModel = () => {
+      if (currentBuilt) {
+        scene.remove(currentBuilt.group);
+        currentBuilt.dispose();
+        currentBuilt = null;
+      }
+      if (currentExternalGroup) {
+        scene.remove(currentExternalGroup);
+        disposeObject3D(currentExternalGroup);
+        currentExternalGroup = null;
+      }
+    };
+
+    const mountProcedural = (
       type: FurnitureModelType,
       uHex: string,
       wHex: string,
       mKind: Furniture3DViewerProps['materialKind'],
-      resetCam = false
+      resetCam: boolean,
+      modelScale: number
     ) => {
-      if (currentBuilt) {
-        scene.remove(currentBuilt.group);
-        currentBuilt.dispose();
-      }
+      clearCurrentModel();
       currentBuilt = buildFurnitureModel(type, {
         upholsteryHex: uHex,
         woodHex: wHex,
         materialKind: mKind || 'boucle',
         maxAnisotropy: renderer.capabilities.getMaxAnisotropy(),
       });
+      if (modelScale !== 1) {
+        currentBuilt.group.scale.setScalar(modelScale);
+      }
       scene.add(currentBuilt.group);
-      shadowPlane.scale.set(currentBuilt.shadowScale[0], currentBuilt.shadowScale[1], 1);
+      shadowPlane.scale.set(
+        currentBuilt.shadowScale[0] * modelScale,
+        currentBuilt.shadowScale[1] * modelScale,
+        1
+      );
+      currentDefaultCam.copy(currentBuilt.defaultCameraPos);
+      currentTarget.copy(currentBuilt.target);
 
       if (resetCam) {
-        camera.position.copy(currentBuilt.defaultCameraPos);
-        controls.target.copy(currentBuilt.target);
-        _targetCam.copy(currentBuilt.defaultCameraPos);
-        _targetLook.copy(currentBuilt.target);
+        if (initialPropsRef.current.initialCameraPosition) {
+          camera.position.set(...initialPropsRef.current.initialCameraPosition);
+        } else {
+          camera.position.copy(currentDefaultCam);
+        }
+        controls.target.copy(currentTarget);
+        _targetCam.copy(camera.position);
+        _targetLook.copy(currentTarget);
         controls.update();
       }
+      setLoadError(false);
+      setLoadProgress(100);
+      setLoading(false);
       requestRender();
     };
 
+    const mountModel = (
+      type: FurnitureModelType,
+      url: string | undefined,
+      fmt: 'glb' | 'gltf' | 'procedural',
+      uHex: string,
+      wHex: string,
+      mKind: Furniture3DViewerProps['materialKind'],
+      resetCam: boolean,
+      modelScale: number
+    ) => {
+      const ticket = ++loadTicket;
+      const shouldLoadExternal = Boolean(url) && (fmt === 'glb' || fmt === 'gltf');
+
+      if (!shouldLoadExternal || !url) {
+        mountProcedural(type, uHex, wHex, mKind, resetCam, modelScale);
+        return;
+      }
+
+      setLoading(true);
+      setLoadProgress(0);
+      setLoadError(false);
+
+      gltfLoader.load(
+        url,
+        (gltf) => {
+          if (disposed || ticket !== loadTicket) {
+            disposeObject3D(gltf.scene);
+            return;
+          }
+          clearCurrentModel();
+
+          const root = gltf.scene;
+          const box = new THREE.Box3().setFromObject(root);
+          const size = new THREE.Vector3();
+          const center = new THREE.Vector3();
+          box.getSize(size);
+          box.getCenter(center);
+
+          const maxDim = Math.max(size.x, size.y, size.z, 0.01);
+          const normalizedScale = (2.1 / maxDim) * modelScale;
+          root.scale.setScalar(normalizedScale);
+
+          // Center X/Z and ground base flush on y=0
+          const scaledBox = new THREE.Box3().setFromObject(root);
+          const scaledCenter = new THREE.Vector3();
+          const scaledSize = new THREE.Vector3();
+          scaledBox.getCenter(scaledCenter);
+          scaledBox.getSize(scaledSize);
+          root.position.x -= scaledCenter.x;
+          root.position.z -= scaledCenter.z;
+          root.position.y -= scaledBox.min.y;
+
+          root.traverse((obj) => {
+            const mesh = obj as THREE.Mesh;
+            if (mesh.isMesh) {
+              mesh.castShadow = !isSoftwareGl;
+              mesh.receiveShadow = true;
+            }
+          });
+
+          currentExternalGroup = root;
+          scene.add(root);
+          shadowPlane.scale.set(
+            Math.max(scaledSize.x * 1.4, 1.4),
+            Math.max(scaledSize.z * 1.4, 1.4),
+            1
+          );
+
+          const dist = Math.max(scaledSize.length() * 1.25, 2.2);
+          currentTarget.set(0, scaledSize.y * 0.45, 0);
+          currentDefaultCam.set(dist * 0.72, scaledSize.y * 0.78 + 0.7, dist * 0.85);
+
+          if (resetCam) {
+            if (initialPropsRef.current.initialCameraPosition) {
+              camera.position.set(...initialPropsRef.current.initialCameraPosition);
+            } else {
+              camera.position.copy(currentDefaultCam);
+            }
+            controls.target.copy(currentTarget);
+            _targetCam.copy(camera.position);
+            _targetLook.copy(currentTarget);
+            controls.update();
+          }
+
+          setLoadProgress(100);
+          setLoading(false);
+          requestRender();
+        },
+        (progressEvent) => {
+          if (disposed || ticket !== loadTicket) return;
+          if (progressEvent.total > 0) {
+            setLoadProgress(Math.min(99, Math.round((progressEvent.loaded / progressEvent.total) * 100)));
+          }
+        },
+        () => {
+          if (disposed || ticket !== loadTicket) return;
+          setLoadError(true);
+          setLoading(false);
+          onLoadErrorRef.current?.();
+        }
+      );
+    };
+
     const setCameraPreset = (preset: 'hero' | 'front' | 'side' | 'top') => {
-      if (!currentBuilt) return;
-      const base = currentBuilt.defaultCameraPos;
-      const dist = base.distanceTo(currentBuilt.target);
-      _targetLook.copy(currentBuilt.target);
+      const dist = currentDefaultCam.distanceTo(currentTarget);
+      _targetLook.copy(currentTarget);
       if (preset === 'hero') {
-        _targetCam.copy(base);
+        _targetCam.copy(currentDefaultCam);
       } else if (preset === 'front') {
-        _targetCam.set(currentBuilt.target.x, currentBuilt.target.y + 0.35, currentBuilt.target.z + dist * 0.96);
+        _targetCam.set(currentTarget.x, currentTarget.y + 0.35, currentTarget.z + dist * 0.96);
       } else if (preset === 'side') {
-        _targetCam.set(currentBuilt.target.x + dist * 0.98, currentBuilt.target.y + 0.32, currentBuilt.target.z);
+        _targetCam.set(currentTarget.x + dist * 0.98, currentTarget.y + 0.32, currentTarget.z);
       } else {
-        _targetCam.set(currentBuilt.target.x, currentBuilt.target.y + dist * 1.12, currentBuilt.target.z + 0.35);
+        _targetCam.set(currentTarget.x, currentTarget.y + dist * 1.12, currentTarget.z + 0.35);
       }
       transitioning = true;
       requestRender();
@@ -367,8 +571,8 @@ export function Furniture3DViewer({
     const updateEnvironment = (envId: StudioEnvironmentId) => {
       const cfg = ENVIRONMENTS[envId];
       scene.background = new THREE.Color(cfg.bg);
-      scene.fog = new THREE.Fog(cfg.bg, 7.5, 18);
-      floorMat.color.set(envId === 'sand' ? '#DFD1BF' : cfg.floor);
+      scene.fog = new THREE.Fog(cfg.bg, 7.5, 20);
+      floorMat.color.set(cfg.floor);
       keyLight.intensity = cfg.keyIntensity;
       hemiLight.intensity = cfg.hemiIntensity;
       rimLight.color.set(cfg.rimColor);
@@ -379,24 +583,31 @@ export function Furniture3DViewer({
     controlsApiRef.current = {
       setCameraPreset,
       zoomBy,
-      updateModel: (t, u, w, m) => mountModel(t, u, w, m, false),
+      updateModel: (t, url, fmt, u, w, m, s) => mountModel(t, url, fmt, u, w, m, false, s),
       updateEnvironment,
+      setAutoRotate: (enabled) => {
+        controls.autoRotate = enabled;
+        if (enabled) requestRender();
+      },
+      setPanEnabled: (enabled) => {
+        controls.enablePan = enabled;
+      },
     };
 
     mountModel(
       initialPropsRef.current.modelType,
+      initialPropsRef.current.modelUrl,
+      initialPropsRef.current.modelFormat,
       initialPropsRef.current.upholsteryHex,
       initialPropsRef.current.woodHex,
       initialPropsRef.current.materialKind,
-      true
+      true,
+      initialPropsRef.current.scale
     );
 
-    if (!isSoftwareGl) {
+    if (!isSoftwareGl && !initialPropsRef.current.modelUrl) {
       renderer.compile(scene, camera);
     }
-
-    setLoading(false);
-    requestRender();
 
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -411,11 +622,12 @@ export function Furniture3DViewer({
     resizeObserver.observe(container);
 
     return () => {
+      disposed = true;
       resizeObserver.disconnect();
       cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
       controls.dispose();
-      currentBuilt?.dispose();
+      clearCurrentModel();
       floorGeo.dispose();
       floorMat.dispose();
       shadowGeo.dispose();
@@ -429,12 +641,24 @@ export function Furniture3DViewer({
   }, []);
 
   useEffect(() => {
-    controlsApiRef.current?.updateModel(modelType, upholsteryHex, woodHex, materialKind);
-  }, [modelType, upholsteryHex, woodHex, materialKind]);
+    controlsApiRef.current?.updateModel(modelType, modelUrl, modelFormat, upholsteryHex, woodHex, materialKind, scale);
+  }, [modelType, modelUrl, modelFormat, upholsteryHex, woodHex, materialKind, scale]);
 
   useEffect(() => {
     controlsApiRef.current?.updateEnvironment(environment);
   }, [environment]);
+
+  useEffect(() => {
+    controlsApiRef.current?.setAutoRotate(isAutoRotating);
+  }, [isAutoRotating]);
+
+  useEffect(() => {
+    controlsApiRef.current?.setPanEnabled(enablePan);
+  }, [enablePan]);
+
+  useEffect(() => {
+    setEnvironment(defaultEnvironment);
+  }, [defaultEnvironment]);
 
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -455,14 +679,16 @@ export function Furniture3DViewer({
 
   const handleAngle = (angle: 'hero' | 'front' | 'side' | 'top') => {
     setActiveAngle(angle);
+    setIsAutoRotating(false);
     controlsApiRef.current?.setCameraPreset(angle);
   };
 
   const isDark = ENVIRONMENTS[environment].dark;
+  const isExternal = Boolean(modelUrl) && (modelFormat === 'glb' || modelFormat === 'gltf');
 
-  if (webglError) {
+  if (loadError) {
     return (
-      <div className={`relative w-full ${heightClass} bg-[#E8DED0] overflow-hidden flex flex-col items-center justify-center p-6 text-center`}>
+      <div className={`relative w-full ${heightClass} bg-[#EDE7DD] overflow-hidden flex flex-col items-center justify-center p-6 text-center`}>
         {fallbackImage && (
           <img
             src={fallbackImage}
@@ -472,8 +698,10 @@ export function Furniture3DViewer({
           />
         )}
         <div className="relative z-10 bg-[#F7F4EF]/95 px-6 py-4 border border-[#DDD5C9] max-w-sm">
-          <p className="font-serif text-xl text-[#252525]">Interactive preview unavailable</p>
-          <p className="text-xs text-[#66615A] mt-1">Showing high-resolution studio photography instead.</p>
+          <p className="font-serif text-xl text-[#242321]">Interactive 3D view unavailable</p>
+          <p className="text-xs text-[#66615A] mt-1">
+            Displaying studio photography instead. Please check back once the 3D asset is ready.
+          </p>
         </div>
       </div>
     );
@@ -484,21 +712,26 @@ export function Furniture3DViewer({
       ref={wrapperRef}
       className={`relative w-full ${
         isFullscreen ? 'h-screen w-screen fixed inset-0 z-50' : heightClass
-      } overflow-hidden select-none ${isDark ? 'bg-[#1E1D1B]' : 'bg-[#F4F0E9]'}`}
+      } overflow-hidden select-none ${isDark ? 'bg-[#242321]' : 'bg-[#F7F4EF]'}`}
     >
-      {/* Dedicated empty container for WebGL canvas */}
-      <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" aria-label={`Interactive 3D view of ${productName}`} />
+      <div
+        ref={mountRef}
+        className="w-full h-full cursor-grab active:cursor-grabbing"
+        aria-label={`Interactive 3D view of ${productName}`}
+      />
 
-      {/* Top minimal unboxed info */}
+      {/* Minimal Top Bar */}
       <div
         className={`pointer-events-none absolute top-4 left-5 right-5 flex items-center justify-between gap-4 ${
-          isDark ? 'text-[#EAE3D8]' : 'text-[#252525]'
+          isDark ? 'text-[#EDE7DD]' : 'text-[#242321]'
         }`}
       >
         <div className="flex items-center gap-2 text-xs tracking-wide">
           <span className="font-medium">Interactive 3D Studio</span>
           <span aria-hidden="true" className="opacity-45">·</span>
-          <span className="opacity-75 hidden sm:inline">Drag to rotate 360°, scroll to zoom</span>
+          <span className="opacity-75 hidden sm:inline">
+            Drag to orbit · Right-drag to pan · Scroll to zoom
+          </span>
         </div>
 
         <button
@@ -506,8 +739,8 @@ export function Furniture3DViewer({
           onClick={toggleFullscreen}
           className={`pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
             isDark
-              ? 'border-[#3D3A35] bg-[#262421] text-[#F7F4EF] hover:border-[#C4A56B]'
-              : 'border-[#D8CFC1] bg-[#FAF8F4] text-[#252525] hover:border-[#634633]'
+              ? 'border-[#3E3B36] bg-[#2C2A27] text-[#F7F4EF] hover:border-[#B69A70]'
+              : 'border-[#D8CFC1] bg-[#FFFFFF] text-[#242321] hover:border-[#74543C]'
           }`}
           aria-label={isFullscreen ? 'Exit fullscreen' : 'Open fullscreen 3D view'}
         >
@@ -517,22 +750,39 @@ export function Furniture3DViewer({
       </div>
 
       {loading && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#F4F0E9] z-20">
-          <div className="w-10 h-px bg-[#634633] mb-4" />
-          <p className="font-serif text-xl text-[#252525]">Preparing 3D studio</p>
-          <p className="text-xs text-[#66615A] mt-1">Calibrating timber grain & natural light</p>
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#F7F4EF] z-20 px-6 text-center">
+          <div className="w-10 h-px bg-[#B69A70] mb-4" />
+          <p className="font-serif text-xl text-[#242321]">
+            {isExternal ? 'Loading 3D Model' : 'Preparing 3D Studio'}
+          </p>
+          <p className="text-xs text-[#66615A] mt-1">
+            {isExternal
+              ? 'Streaming high-detail geometry & PBR materials'
+              : 'Calibrating timber grain & architectural lighting'}
+          </p>
+          {isExternal && (
+            <div className="w-48 mt-4">
+              <div className="h-[2px] w-full bg-[#EDE7DD] overflow-hidden">
+                <div
+                  className="h-full bg-[#74543C] transition-all duration-200"
+                  style={{ width: `${loadProgress}%` }}
+                />
+              </div>
+              <p className="text-[11px] text-[#66615A] mt-1.5 tabular-nums">{loadProgress}%</p>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Collapsible Unified Bottom Control Dock */}
+      {/* Collapsible Unified Bottom Dock */}
       <div className="pointer-events-none absolute bottom-4 left-0 right-0 flex flex-col items-center px-3 z-10">
         <button
           type="button"
           onClick={() => setDockOpen((v) => !v)}
           className={`pointer-events-auto mb-1.5 inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-medium tracking-wide border transition-colors cursor-pointer ${
             isDark
-              ? 'bg-[#262421] border-[#3C3934] text-[#E8DED0] hover:text-white'
-              : 'bg-[#FAF8F4] border-[#DCD4C8] text-[#4E4840] hover:text-[#252525]'
+              ? 'bg-[#2C2A27] border-[#3E3B36] text-[#EDE7DD] hover:text-white'
+              : 'bg-[#FFFFFF] border-[#DCD4C8] text-[#4E4840] hover:text-[#242321]'
           }`}
         >
           {dockOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
@@ -541,10 +791,10 @@ export function Furniture3DViewer({
 
         {dockOpen && (
           <div
-            className={`pointer-events-auto w-full max-w-[820px] border px-3 py-2.5 flex flex-wrap items-center justify-between gap-3 ${
+            className={`pointer-events-auto w-full max-w-[860px] border px-3 py-2.5 flex flex-wrap items-center justify-between gap-3 ${
               isDark
-                ? 'bg-[#24221F] border-[#3C3934] text-[#F0EAE1]'
-                : 'bg-[#FAF8F4] border-[#DCD4C8] text-[#252525]'
+                ? 'bg-[#2A2825] border-[#3E3B36] text-[#F0EAE1]'
+                : 'bg-[#FFFFFF] border-[#DCD4C8] text-[#242321]'
             }`}
           >
             {/* Camera Presets */}
@@ -557,11 +807,11 @@ export function Furniture3DViewer({
                   className={`px-2.5 py-1 text-xs capitalize transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     activeAngle === angle
                       ? isDark
-                        ? 'bg-[#E8DED0] text-[#252525] font-medium'
-                        : 'bg-[#634633] text-[#F7F4EF] font-medium'
+                        ? 'bg-[#B69A70] text-[#242321] font-medium'
+                        : 'bg-[#74543C] text-[#FFFFFF] font-medium'
                       : isDark
-                      ? 'text-[#CFC8BD] hover:bg-[#33302C]'
-                      : 'text-[#66615A] hover:bg-[#EDE6DB]'
+                      ? 'text-[#CFC8BD] hover:bg-[#3A3733]'
+                      : 'text-[#66615A] hover:bg-[#EDE7DD]'
                   }`}
                 >
                   {angle === 'hero' ? '3/4' : angle}
@@ -569,7 +819,7 @@ export function Furniture3DViewer({
               ))}
             </div>
 
-            {/* Optional Swatch Switcher */}
+            {/* Finish Swatch Switcher */}
             {swatches && swatches.length > 0 && onSelectSwatch && (
               <div className="flex items-center gap-1.5 border-l border-[#D8CFC1]/60 pl-3">
                 <span className="text-[11px] opacity-65 hidden md:inline mr-1">Finish</span>
@@ -582,7 +832,7 @@ export function Furniture3DViewer({
                     aria-label={`Select ${sw.name}`}
                     className={`w-5 h-5 rounded-full border transition-transform cursor-pointer ${
                       activeSwatchId === sw.id
-                        ? 'ring-2 ring-offset-1 ring-[#634633] scale-110 border-white'
+                        ? 'ring-2 ring-offset-1 ring-[#74543C] scale-110 border-white'
                         : 'border-black/15 hover:scale-105'
                     }`}
                     style={{ backgroundColor: sw.hex }}
@@ -601,11 +851,11 @@ export function Furniture3DViewer({
                   className={`px-2 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     environment === envId
                       ? isDark
-                        ? 'bg-[#E8DED0] text-[#252525] font-medium'
-                        : 'bg-[#252525] text-[#F7F4EF] font-medium'
+                        ? 'bg-[#EDE7DD] text-[#242321] font-medium'
+                        : 'bg-[#242321] text-[#FFFFFF] font-medium'
                       : isDark
-                      ? 'text-[#CFC8BD] hover:bg-[#33302C]'
-                      : 'text-[#66615A] hover:bg-[#EDE6DB]'
+                      ? 'text-[#CFC8BD] hover:bg-[#3A3733]'
+                      : 'text-[#66615A] hover:bg-[#EDE7DD]'
                   }`}
                 >
                   {ENVIRONMENTS[envId].label}
@@ -613,8 +863,17 @@ export function Furniture3DViewer({
               ))}
             </div>
 
-            {/* Zoom & Reset */}
+            {/* Playback, Zoom & Reset */}
             <div className="flex items-center gap-1 border-l border-[#D8CFC1]/60 pl-3">
+              <button
+                type="button"
+                onClick={() => setIsAutoRotating((v) => !v)}
+                aria-label={isAutoRotating ? 'Pause auto-rotate' : 'Auto-rotate model'}
+                title={isAutoRotating ? 'Pause orbit' : 'Auto-rotate'}
+                className="p-1.5 hover:opacity-100 opacity-75 transition-opacity cursor-pointer"
+              >
+                {isAutoRotating ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              </button>
               <button
                 type="button"
                 onClick={() => controlsApiRef.current?.zoomBy(0.82)}

@@ -86,7 +86,7 @@ export function buildFurnitureModel(
   });
 
   const brassMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#C4A56B'),
+    color: new THREE.Color('#B69A70'),
     metalness: 0.92,
     roughness: 0.24,
     anisotropy: 0.7,
@@ -370,6 +370,142 @@ export function buildFurnitureModel(
     defaultCameraPos = new THREE.Vector3(2.3, 1.35, 3.2);
     target = new THREE.Vector3(0, 0.92, 0);
     shadowScale = [1.9, 1.0];
+  } else if (type === 'executive_chair') {
+    // Architectural 5-star champagne-gold swivel base with casters
+    const hub = addMesh(new THREE.CylinderGeometry(0.055, 0.065, 0.09, 24), brassMat, 0, 0.13, 0);
+    hub.castShadow = true;
+    // Pneumatic gas lift column
+    addMesh(new THREE.CylinderGeometry(0.028, 0.032, 0.29, 20), brassMat, 0, 0.3, 0);
+    // Five radial arms + dual-wheel casters
+    for (let i = 0; i < 5; i++) {
+      const angle = (i / 5) * Math.PI * 2;
+      const armLen = 0.34;
+      const arm = addMesh(makeRoundedBox(armLen, 0.028, 0.034, 0.01, 0.005), brassMat, Math.cos(angle) * (armLen / 2), 0.11, Math.sin(angle) * (armLen / 2));
+      arm.rotation.y = -angle;
+      arm.rotation.z = -0.14;
+      const cx = Math.cos(angle) * 0.33;
+      const cz = Math.sin(angle) * 0.33;
+      addMesh(new THREE.CylinderGeometry(0.018, 0.018, 0.04, 12), brassMat, cx, 0.055, cz);
+      const wheel = addMesh(new THREE.CylinderGeometry(0.03, 0.03, 0.032, 16), woodMat, cx, 0.03, cz);
+      wheel.rotation.x = Math.PI / 2;
+      wheel.rotation.z = angle;
+    }
+
+    // Under-seat anodized control chassis
+    addMesh(makeRoundedBox(0.32, 0.06, 0.34, 0.02, 0.006), woodMat, 0, 0.44, 0);
+
+    // Sculpted bent walnut outer seat & backrest shells
+    const seatShell = addMesh(makeRoundedBox(0.56, 0.04, 0.52, 0.08, 0.01), woodMat, 0, 0.47, 0.02);
+    seatShell.rotation.x = -0.04;
+    const backShell = addMesh(makeRoundedBox(0.54, 0.68, 0.04, 0.08, 0.01), woodMat, 0, 0.85, -0.25);
+    backShell.rotation.x = -0.14;
+
+    // Ribbed full-grain saddle leather seat & lumbar backrest cushions
+    const seatCushion = addMesh(makeRoundedBox(0.52, 0.075, 0.49, 0.07, 0.022), fabricMat, 0, 0.515, 0.03);
+    seatCushion.rotation.x = -0.04;
+    for (let r = 0; r < 5; r++) {
+      const rib = addMesh(makeRoundedBox(0.49, 0.11, 0.065, 0.03, 0.016), fabricMat, 0, 0.6 + r * 0.115, -0.185 - r * 0.016);
+      rib.rotation.x = -0.14;
+    }
+    // Integrated contoured leather headrest pad
+    const headrest = addMesh(makeRoundedBox(0.32, 0.16, 0.075, 0.05, 0.02), fabricMat, 0, 1.24, -0.26);
+    headrest.rotation.x = -0.08;
+
+    // Champagne-gold loop armrests with leather caps
+    [-0.31, 0.31].forEach((ax) => {
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(ax, 0.48, 0.06),
+        new THREE.Vector3(ax, 0.68, 0.14),
+        new THREE.Vector3(ax, 0.69, -0.18),
+        new THREE.Vector3(ax, 0.52, -0.22),
+      ]);
+      addMesh(new THREE.TubeGeometry(curve, 24, 0.016, 12, false), brassMat, 0, 0, 0);
+      addMesh(makeRoundedBox(0.055, 0.025, 0.3, 0.015, 0.006), fabricMat, ax, 0.705, -0.02);
+    });
+
+    defaultCameraPos = new THREE.Vector3(1.65, 1.25, 1.9);
+    target = new THREE.Vector3(0, 0.62, 0);
+    shadowScale = [1.3, 1.3];
+  } else if (type === 'conference_table') {
+    // Architectural 12-seater boat-shaped solid walnut tabletop
+    addMesh(makeRoundedBox(3.8, 0.08, 1.48, 0.34, 0.024), woodMat, 0, 0.74, 0);
+    // Recessed chamfered structural under-frame
+    addMesh(makeRoundedBox(3.2, 0.05, 0.96, 0.12, 0.012), woodMat, 0, 0.68, 0);
+
+    // Concealed dual brushed-brass cable management hatch inlays
+    [-0.85, 0.85].forEach((ix) => {
+      addMesh(makeRoundedBox(0.42, 0.012, 0.18, 0.015, 0.003), brassMat, ix, 0.782, 0);
+    });
+
+    // Twin fluted architectural boardroom drum pedestals with brass plinth rings
+    [-1.12, 1.12].forEach((px) => {
+      const coreGeo = new THREE.CylinderGeometry(0.28, 0.3, 0.66, 32);
+      disposables.push(coreGeo);
+      const core = new THREE.Mesh(coreGeo, woodMat);
+      core.scale.set(0.86, 1, 1.42);
+      core.position.set(px, 0.33, 0);
+      core.castShadow = true;
+      core.receiveShadow = true;
+      group.add(core);
+
+      const fluteGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.65, 10);
+      disposables.push(fluteGeo);
+      const fluteCount = 24;
+      for (let i = 0; i < fluteCount; i++) {
+        const angle = (i / fluteCount) * Math.PI * 2;
+        const slat = new THREE.Mesh(fluteGeo, woodMat);
+        slat.position.set(px + Math.cos(angle) * 0.245, 0.33, Math.sin(angle) * 0.415);
+        slat.castShadow = true;
+        group.add(slat);
+      }
+
+      const ringGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.025, 36);
+      disposables.push(ringGeo);
+      const ring = new THREE.Mesh(ringGeo, brassMat);
+      ring.scale.set(0.86, 1, 1.42);
+      ring.position.set(px, 0.0125, 0);
+      group.add(ring);
+    });
+
+    // Honed travertine centerpiece trough
+    addMesh(makeRoundedBox(0.58, 0.055, 0.22, 0.04, 0.01), stoneMat, 0, 0.805, 0);
+
+    defaultCameraPos = new THREE.Vector3(3.8, 1.95, 4.15);
+    target = new THREE.Vector3(0, 0.46, 0);
+    shadowScale = [4.9, 2.5];
+  } else if (type === 'reception_desk') {
+    // Fluted American walnut curved-corner main counter volume
+    addMesh(makeRoundedBox(2.9, 0.98, 0.82, 0.14, 0.02), woodMat, 0, 0.56, 0);
+
+    // Front vertical architectural fluting slats
+    const slatGeo = new THREE.BoxGeometry(0.035, 0.9, 0.026);
+    disposables.push(slatGeo);
+    for (let x = -1.26; x <= 1.26; x += 0.075) {
+      const slat = new THREE.Mesh(slatGeo, woodMat);
+      slat.position.set(x, 0.56, 0.416);
+      slat.castShadow = true;
+      slat.receiveShadow = true;
+      group.add(slat);
+    }
+
+    // Recessed brushed champagne-gold toe-kick plinth reveal
+    addMesh(makeRoundedBox(2.74, 0.09, 0.68, 0.08, 0.01), brassMat, 0, 0.045, 0.02);
+
+    // Horizontal brass inlay reveal band along front face
+    addMesh(makeRoundedBox(2.92, 0.018, 0.84, 0.14, 0.004), brassMat, 0, 0.96, 0);
+
+    // Cantilevered honed travertine transaction counter slab
+    addMesh(makeRoundedBox(2.96, 0.075, 0.52, 0.08, 0.016), stoneMat, 0, 1.075, 0.19);
+
+    // Rear lower work surface desk depth (operator side)
+    addMesh(makeRoundedBox(2.68, 0.045, 0.68, 0.04, 0.01), woodMat, 0, 0.74, -0.52);
+
+    // Minimal travertine reception vessel accent
+    addMesh(new THREE.CylinderGeometry(0.075, 0.095, 0.24, 24), stoneMat, -0.96, 1.23, 0.2);
+
+    defaultCameraPos = new THREE.Vector3(3.3, 1.75, 3.65);
+    target = new THREE.Vector3(0, 0.6, 0);
+    shadowScale = [4.0, 2.2];
   } else {
     // Sculptural accent lamp (travertine column + unlacquered brass dome)
     addMesh(new THREE.CylinderGeometry(0.14, 0.17, 0.42, 32), stoneMat, 0, 0.21, 0);
