@@ -1,0 +1,6 @@
+{
+  "name": "Aaranya Atelier",
+  "description": "Luxury architectural furniture crafted in India with interactive 3D studio previews, bespoke materials, and nationwide white-glove delivery.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
